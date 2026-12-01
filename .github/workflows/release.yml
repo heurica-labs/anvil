@@ -144,6 +144,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $support | Out-Null
           '{"com.diwan.anvil/ricaToken":"ci-not-a-token","com.diwan.anvil/ricaDeviceKey":"bm90LWEta2V5"}' | Set-Content -NoNewline -Path (Join-Path $support 'credentials.json')
           $env:ANVIL_SUPPORT_DIR = $support
+          $PSNativeCommandUseErrorActionPreference = $false   # exit 2 is the expected answer, not an error
           & $exe auth status; $code = $LASTEXITCODE
           if ($code -ne 2) { throw "HTTPS check failed (exit $code)" }
       - name: Zip
