@@ -43,6 +43,10 @@ jobs:
           bin=.build/apple/Products/Release/anvil
           lipo -info "$bin"
           "$bin" --version | grep -q "anvil ${{ needs.version.outputs.version }}"
+          mkdir -p /tmp/ci-support
+          printf '{"com.diwan.anvil/ricaToken":"ci-not-a-token","com.diwan.anvil/ricaDeviceKey":"bm90LWEta2V5"}' > /tmp/ci-support/cli-credentials.json
+          set +e; ANVIL_SUPPORT_DIR=/tmp/ci-support "$bin" auth status; code=$?; set -e
+          [ "$code" -eq 2 ] || { echo "::error::HTTPS check failed (exit $code)"; exit 1; }
           mkdir -p dist && cp "$bin" dist/anvil && cp LICENSE dist/
           tar -C dist -czf anvil-macos-universal.tar.gz anvil LICENSE
       - uses: actions/upload-artifact@v4
@@ -68,14 +72,21 @@ jobs:
             --checksum 24bdf84495dd31a6de2eb679647c1982b747bfbfe1a2060c779d84dcecd902a4
           swift sdk list
       - name: Build a fully static binary
-        run: swift build -c release --product anvil --swift-sdk ${{ matrix.arch }}-swift-linux-musl
+        run: swift build -c release --product anvil --swift-sdk ${{ matrix.arch }}-swift-linux-musl -Xlinker -s
       - name: Check and package
         run: |
-          bin=$(swift build -c release --product anvil --swift-sdk ${{ matrix.arch }}-swift-linux-musl --show-bin-path)/anvil
+          bin=$(swift build -c release --product anvil --swift-sdk ${{ matrix.arch }}-swift-linux-musl -Xlinker -s --show-bin-path)/anvil
           if [ "${{ matrix.arch }}" = "x86_64" ]; then
             "$bin" --version | grep -q "anvil ${{ needs.version.outputs.version }}"
             ! ldd "$bin" 2>/dev/null | grep -q "=>"   # no shared libraries
+            # HTTPS works (the static binary finds the system's CA certificates): a fake sign-in makes `auth status`
+            # ask Rica, which answers signed_out (exit 2). A TLS or network failure would be exit 3.
+            mkdir -p /tmp/ci-support
+            printf '{"com.diwan.anvil/ricaToken":"ci-not-a-token","com.diwan.anvil/ricaDeviceKey":"bm90LWEta2V5"}' > /tmp/ci-support/credentials.json
+            set +e; ANVIL_SUPPORT_DIR=/tmp/ci-support "$bin" auth status; code=$?; set -e
+            [ "$code" -eq 2 ] || { echo "::error::HTTPS check failed (exit $code)"; exit 1; }
           fi
+          ls -lh "$bin"
           mkdir -p dist && cp "$bin" dist/anvil && cp LICENSE dist/
           tar -C dist -czf anvil-linux-${{ matrix.arch }}.tar.gz anvil LICENSE
       - uses: actions/upload-artifact@v4
@@ -128,6 +139,13 @@ jobs:
           Write-Output "exit $($p.ExitCode): $out"
           if ($err) { Write-Output "stderr: $err" }
           if ($p.ExitCode -ne 0 -or $out -notmatch "anvil ${{ needs.version.outputs.version }}") { throw "packaged anvil.exe did not run" }
+          # HTTPS check, as on Linux: a fake sign-in makes `auth status` ask Rica, which answers signed_out (exit 2).
+          $support = Join-Path $env:RUNNER_TEMP 'ci-support'
+          New-Item -ItemType Directory -Force -Path $support | Out-Null
+          '{"com.diwan.anvil/ricaToken":"ci-not-a-token","com.diwan.anvil/ricaDeviceKey":"bm90LWEta2V5"}' | Set-Content -NoNewline -Path (Join-Path $support 'credentials.json')
+          $env:ANVIL_SUPPORT_DIR = $support
+          & $exe auth status; $code = $LASTEXITCODE
+          if ($code -ne 2) { throw "HTTPS check failed (exit $code)" }
       - name: Zip
         run: Compress-Archive -Path dist\* -DestinationPath anvil-windows-x86_64.zip
       - uses: actions/upload-artifact@v4
