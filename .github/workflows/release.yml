@@ -143,10 +143,16 @@ jobs:
           $support = Join-Path $env:RUNNER_TEMP 'ci-support'
           New-Item -ItemType Directory -Force -Path $support | Out-Null
           '{"com.diwan.anvil/ricaToken":"ci-not-a-token","com.diwan.anvil/ricaDeviceKey":"bm90LWEta2V5"}' | Set-Content -NoNewline -Path (Join-Path $support 'credentials.json')
-          $env:ANVIL_SUPPORT_DIR = $support
-          $PSNativeCommandUseErrorActionPreference = $false   # exit 2 is the expected answer, not an error
-          & $exe auth status; $code = $LASTEXITCODE
-          if ($code -ne 2) { throw "HTTPS check failed (exit $code)" }
+          $psi2 = [System.Diagnostics.ProcessStartInfo]::new($exe, 'auth status')
+          $psi2.UseShellExecute = $false
+          $psi2.RedirectStandardOutput = $true
+          $psi2.RedirectStandardError = $true
+          $psi2.EnvironmentVariables['ANVIL_SUPPORT_DIR'] = $support
+          $p2 = [System.Diagnostics.Process]::Start($psi2)
+          $o2 = $p2.StandardOutput.ReadToEnd() + $p2.StandardError.ReadToEnd(); $p2.WaitForExit()
+          Write-Output "auth status exit $($p2.ExitCode): $o2"
+          if ($p2.ExitCode -ne 2) { throw "HTTPS check failed (exit $($p2.ExitCode))" }
+          exit 0
       - name: Zip
         run: Compress-Archive -Path dist\* -DestinationPath anvil-windows-x86_64.zip
       - uses: actions/upload-artifact@v4
