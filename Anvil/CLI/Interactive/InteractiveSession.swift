@@ -77,6 +77,8 @@ final class InteractiveSession: AgentHost {
     private var pendingPermission: PendingPermission?
     private var pendingPlan: PendingPlan?
     private var pendingAsk: Pending<String?>?
+    /// A yes/no question from a command (/rewind): `yes` runs only on "y"; any other key cancels.
+    private var pendingConfirm: (question: String, yes: () -> Void)?
 
     // Hints and ticks
     private var hintText: String?
@@ -184,7 +186,10 @@ final class InteractiveSession: AgentHost {
             lines.append(StatusLine.idle(model: model, mode: mode, hint: hintText, width: cols))
         }
 
-        if let p = pendingPermission {
+        if let c = pendingConfirm {
+            lines.append(Ansi.truncate(Ansi.bold(Ansi.yellow("? ")) + c.question, width: cols))
+            lines.append(Ansi.dim("[y] yes  [n] no"))
+        } else if let p = pendingPermission {
             let isCommand = p.request.command != nil
             let subject = p.request.command.map { "$ " + $0 } ?? p.request.diffs.map(\.path).joined(separator: ", ")
             lines.append(Ansi.truncate(Ansi.bold(Ansi.yellow("? ")) + p.request.reason + (subject.isEmpty ? "" : ": " + subject), width: cols))
@@ -227,6 +232,16 @@ final class InteractiveSession: AgentHost {
 
     /// Handles one key. Returns false when the session should end.
     func handle(_ key: Key) -> Bool {
+        if let c = pendingConfirm {
+            pendingConfirm = nil
+            if case .char(let ch) = key, String(ch).lowercased() == "y" {
+                c.yes()
+            } else {
+                commit([Ansi.dim("Cancelled.")])
+            }
+            redraw()
+            return true
+        }
         if let p = pendingPermission {
             handlePermissionKey(p, key)
             redraw()
@@ -400,7 +415,7 @@ final class InteractiveSession: AgentHost {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         if let (name, args) = SlashCommands.split(text) {
-            if ["help", "mode", "cost", "exit", "quit"].contains(name) {
+            if InteractiveCommands.runningCommands.contains(name) {
                 command(name, args: args, raw: text)
             } else {
                 commit([Ansi.dim("Wait for the current request to finish (or Esc to stop) before /\(name).")])
@@ -419,7 +434,8 @@ final class InteractiveSession: AgentHost {
             return
         }
         if !session.items.contains(where: { $0.kind == .user }) { session.title = Session.title(from: display) }
-        session.items.append(ChatItem(kind: .user, text: display))
+        // The model-history position before this request, so /rewind can cut the conversation back to here (as the app does).
+        session.items.append(ChatItem(kind: .user, text: display, historyIndex: agent?.messages.count ?? session.messages.count))
         commit(["", Ansi.bold("› " + display)])
         startWork { agent in await agent.run(goal: goal) }
     }
@@ -582,6 +598,10 @@ final class InteractiveSession: AgentHost {
             commit(rows.map { Ansi.dim("  \($0.id.uuidString.prefix(8))  \(Fmt.line($0.title, 60))  \(Fmt.dollars($0.cost))") })
         case "resume":
             cmdResume(args)
+        case "search":
+            cmdSearch(args)
+        case "rewind":
+            cmdRewind(args)
         case "compact":
             cmdCompact(args)
         case "init":
@@ -679,6 +699,64 @@ final class InteractiveSession: AgentHost {
             default: break
             }
         }
+    }
+
+    /// `/rewind` lists the requests; `/rewind N` asks first, then restores the files and cuts the conversation back.
+    private func cmdRewind(_ args: String) {
+        if let why = SessionRewind.blockedReason(running: running) { commit([Ansi.dim(why)]); return }
+        let requests = SessionRewind.requests(in: session)
+        guard !requests.isEmpty else { commit([Ansi.dim("No requests in this session yet.")]); return }
+        let arg = args.trimmingCharacters(in: .whitespaces)
+        if arg.isEmpty {
+            let now = Date()
+            commit(SessionRewind.listLines(requests, when: { SessionsCommand.relative($0, now: now) }).map { Ansi.dim($0) })
+            return
+        }
+        guard let n = Int(arg), let plan = SessionRewind.plan(in: session, number: n) else {
+            commit([Ansi.red("No request \(arg). /rewind lists them, newest first.")])
+            return
+        }
+        pendingConfirm = (question: SessionRewind.question(plan), yes: { [weak self] in self?.performRewind(plan) })
+    }
+
+    /// The confirmed rewind: files first, then the conversation, then the request goes back into the input line.
+    private func performRewind(_ plan: SessionRewind.Plan) {
+        guard !running, session.items.indices.contains(plan.itemIndex) else { return }
+        let text = session.items[plan.itemIndex].text
+        syncFromAgent()   // the agent's conversation first, so the cut below is the last word on it
+        let outcome: SessionRewind.Outcome
+        do {
+            outcome = try SessionRewind.apply(&session, plan: plan)
+        } catch {
+            commit([Ansi.red("Rewind failed: \(error.localizedDescription)")])
+            return
+        }
+        if outcome.conversationCut {
+            agent = nil   // the next request builds the agent from the cut conversation
+            ctx = nil
+        }
+        editor.setText(text)
+        var note = "Rewound to before \u{201C}\(Fmt.line(text, 60))\u{201D}. The request is back in the input line."
+        if !outcome.restored.isEmpty {
+            let shown = outcome.restored.map { Paths.display(URL(fileURLWithPath: $0), root: root) }
+            note += " Restored \(SessionRewind.count(outcome.restored.count, "file")): " + shown.joined(separator: ", ") + "."
+        }
+        if !outcome.conversationCut {
+            note += " The conversation could not be cut back here, so only the files were restored."
+        }
+        commit([Ansi.dim(note)])
+        session.updated = Date()
+        try? SessionStore.save(session)
+    }
+
+    /// `/search TEXT`: the project's saved sessions whose title or messages contain TEXT, newest first.
+    private func cmdSearch(_ args: String) {
+        let q = args.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { commit([Ansi.dim("Use /search TEXT to search this project's sessions.")]); return }
+        let hits = SessionSearch.search(q, in: SessionStore.folder(for: root))
+        guard !hits.isEmpty else { commit([Ansi.dim("No sessions match \(q).")]); return }
+        let now = Date()
+        commit(SessionSearch.lines(hits, when: { SessionsCommand.relative($0, now: now) }, width: max(20, term.size().cols - 1)))
     }
 
     private func cmdCompact(_ focus: String) {

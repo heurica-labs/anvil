@@ -19,10 +19,15 @@ enum InteractiveCommands {
         Entry(name: "clear", summary: "start a fresh session", custom: false),
         Entry(name: "sessions", summary: "list this project's sessions", custom: false),
         Entry(name: "resume", summary: "resume a session by its ID: /resume ID", custom: false),
+        Entry(name: "search", summary: "search this project's sessions: /search TEXT", custom: false),
+        Entry(name: "rewind", summary: "go back to before an earlier request: /rewind, then /rewind N", custom: false),
         Entry(name: "compact", summary: "summarise the conversation to free context", custom: false),
         Entry(name: "init", summary: "create or improve AGENTS.md for this project", custom: false),
         Entry(name: "exit", summary: "quit (also Ctrl-D)", custom: false),
     ]
+
+    /// The commands that may be typed while a request runs. Every other command waits for the request to finish.
+    static let runningCommands: Set<String> = ["help", "mode", "cost", "exit", "quit"]
 
     static func all(project: URL?) -> [Entry] {
         builtIns + SlashCommands.custom(project: project).map {

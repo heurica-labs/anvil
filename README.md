@@ -152,10 +152,32 @@ Optional extras:
 | GitHub tools | `brew install gh && gh auth login` |
 | Type checks | the language server for your stack: TypeScript (bundled with TypeScript 7, or `typescript-language-server`), `pyright`, `gopls`, `rust-analyzer`, `sourcekit-lsp` (ships with Xcode) |
 
+### The `anvil` CLI (macOS, Linux, Windows)
+
+The same agent also runs in a terminal. It needs [Swift 6.2](https://www.swift.org/install/) or later and builds with SwiftPM:
+
+```bash
+git clone https://github.com/heurica-labs/anvil.git
+cd anvil
+swift build -c release --product anvil
+sudo install .build/release/anvil /usr/local/bin/anvil   # or copy it anywhere on your PATH
+```
+
+On Windows the binary is `.build\release\anvil.exe` and needs the Swift runtime on `PATH` (the toolchain installer sets that up). If the build stops with `STL1000: Unexpected compiler version`, your Visual Studio is newer than Swift's clang: add `-Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH` to `swift build`. On Linux it links libcurl and the Swift runtime dynamically.
+
+Then sign in and start:
+
+```bash
+anvil auth rica        # or: anvil config set api-key, anvil providers add openrouter
+cd ~/code/myapp && anvil
+```
+
+Plain `anvil` opens an interactive session; `anvil -p "…"` runs one request and prints the answer. `anvil --help` lists everything. The CLI keeps its own settings and keys, separate from the app's.
+
 ## Quick start
 
 1. Launch Anvil and open a project folder (⌘O).
-2. Open **Settings → Provider** (⌘,) and set up at least one provider (see [Providers](#providers)).
+2. Open **Settings → Provider** (⌘,) and click **Sign in to Rica…**, or set up another provider (see [Providers](#providers)).
 3. Type what you want in the composer, for example *"the date parser fails on ISO weeks, fix it and add a test"*, and press ⏎.
 4. Review diffs as they come, or switch the mode with ⇧⌘M.
 
@@ -173,11 +195,14 @@ Useful from there:
 
 ## Providers
 
-Pick the model from the menu on the composer. Anvil talks to each provider directly; nothing goes through a server of ours.
+Pick the model from the menu on the composer. Anvil talks to each provider directly; only Rica requests go through Heurica's servers.
+
+**Rica** is the default for new installs. Sign in from **Settings → Provider → Sign in to Rica…** or with `anvil auth rica`: Anvil shows a code, you approve it at [chat.heurica.dev](https://chat.heurica.dev/anvil/link), and the sign-in is tied to a key that never leaves the computer. Requests count against the Rica account's daily limit (`anvil auth status` shows how much is left). Rica lists and revokes your Anvil sign-ins in its settings. The API is described in [docs/RICA-API.md](docs/RICA-API.md).
 
 | Provider | Models | Setup | Cost |
 |---|---|---|---|
-| **Experiential Labs** | `glm-5.3-flash-uncensored` (default), `glm-5.3-flash`, `deepseek-v4.1-flash` and variants | API key | priced per token |
+| **Rica** (default) | `rica`, Heurica's model | sign in with a Rica account | free, within the account's daily limit |
+| **Experiential Labs** | `glm-5.3-flash-uncensored`, `glm-5.3-flash`, `deepseek-v4.1-flash` and variants | API key | priced per token |
 | **Any OpenAI-compatible endpoint** ("Luna API") | whatever it lists at `/v1/models` | URL | depends on the endpoint |
 | **ChatGPT (web)** | `chatgpt/auto`, `gpt-5.5`, `gpt-5.5-thinking`, `o3` and more | sign in with your account | your ChatGPT plan |
 | **Gemini (web)** | `gemini-auto`, `gemini-pro`, `gemini-flash`, `gemini-flash-lite` | sign in with a Google account | free |
@@ -274,7 +299,7 @@ docs/         provider spec (PROVIDERS.md) and its JSON Schema
 
 ## Headless mode
 
-The same agent runs without a window, for scripts and evals. Sessions are saved and show up in the app afterwards.
+The same agent runs without a window, for scripts and evals. Sessions are saved and show up in the app afterwards. On any OS, the [`anvil` CLI](#the-anvil-cli-macos-linux-windows) does the same with `anvil -p "…"` (`--output json` or `stream-json` for scripts; exit codes are listed in `anvil --help`). The app binary also takes `--headless`:
 
 ```bash
 ANVIL_API_KEY=... build/Build/Products/Debug/Anvil.app/Contents/MacOS/Anvil --headless \

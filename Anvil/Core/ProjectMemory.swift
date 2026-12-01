@@ -246,6 +246,9 @@ nonisolated enum RepoMap {
 nonisolated enum Diagnostics {
     /// The command that checks one file, or nil when there is no fast check for its type.
     static func command(for url: URL) -> [String]? {
+        #if os(Windows)
+        return nil   // these checks go through /usr/bin/env and a POSIX shell, which Windows doesn't have
+        #endif
         let p = url.path
         switch url.pathExtension.lowercased() {
         case "py": return ["/usr/bin/env", "python3", "-c", "import ast,sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])", p]

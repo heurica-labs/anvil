@@ -103,11 +103,19 @@ nonisolated enum PromptBuilder {
 
     static func projectContext(_ p: ProjectInfo) -> String {
         let now = Date().formatted(date: .complete, time: .omitted)   // no clock time: keeps the prefix cacheable
-        let os = ProcessInfo.processInfo.operatingSystemVersionString
+        let version = ProcessInfo.processInfo.operatingSystemVersionString
+        // The OS and the shell the shell tool uses, so the model writes commands that run here.
+        #if canImport(Darwin)
+        let os = "macOS \(version), zsh"
+        #elseif os(Windows)
+        let os = "Windows \(version). Shell commands run in \(ProcessRunner.shellName): use its syntax, not POSIX sh"
+        #else
+        let os = "Linux \(version), sh"
+        #endif
         var s = """
         CONTEXT (per session; everything above stays the same)
         Project folder: \(p.root.path) (relative paths resolve here). Git: \(p.git.summary). \
-        Today: \(now). macOS \(os), zsh. Home: \(Paths.home.path).
+        Today: \(now). \(os). Home: \(Paths.home.path).
 
         PROJECT LAYOUT (top two levels)
         \(p.layout)

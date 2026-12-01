@@ -1289,7 +1289,11 @@ final class Agent {
             kind = .exec
             command = ShellTools.foreignStopMarker(name)
         }
-        let decision = Permissions.decide(mode: mode, kind: kind, command: command, root: ctx.root, allowed: allowedCommands)
+        // Read tools name the files they touch, so the credential-store check can see them (see Permissions.credentialReason).
+        let readPaths: [URL] = kind == .read
+            ? (action.tool == "glob" ? ["path", "pattern"] : ["path", "file", "value"]).compactMap { action.args[$0]?.string }.map { ctx.resolve($0) }
+            : []
+        let decision = Permissions.decide(mode: mode, kind: kind, command: command, paths: readPaths, root: ctx.root, allowed: allowedCommands)
         if let denied = await gate(decision, tool: action.tool, command: command, diffs: []) {
             host?.agentStepBegan(id, tool: action.tool, summary: summary)
             host?.agentStepEnded(id, status: .denied, output: denied, diffs: [], duration: 0)

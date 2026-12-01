@@ -76,18 +76,63 @@ nonisolated enum ProcessRunner {
         await stream(executable, args, stdin: stdin, cwd: cwd, timeout: timeout, onOutput: nil)
     }
 
-    /// The shell that runs shell-tool commands: zsh on the Mac, /bin/sh where zsh is not installed.
+    /// The shell that runs shell-tool commands: zsh on the Mac, /bin/sh on Linux, and on Windows PowerShell 7 (pwsh),
+    /// then Windows PowerShell, then cmd.
     static var shellPath: String {
 #if canImport(Darwin)
         "/bin/zsh"
+#elseif os(Windows)
+        windowsShell.path
 #else
         "/bin/sh"
 #endif
     }
 
+    /// The shell's name as the model should hear it ("zsh", "sh", "PowerShell 7 (pwsh)", "Windows PowerShell", "cmd").
+    static var shellName: String {
+#if canImport(Darwin)
+        "zsh"
+#elseif os(Windows)
+        windowsShell.name
+#else
+        "sh"
+#endif
+    }
+
+    /// The program and arguments that run `command` in that shell.
+    static func shellInvocation(_ command: String) -> (path: String, args: [String]) {
+#if os(Windows)
+        let s = windowsShell
+        if s.isCmd { return (s.path, ["/d", "/s", "/c", command]) }
+        return (s.path, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command])
+#else
+        return (shellPath, ["-c", command])
+#endif
+    }
+
+#if os(Windows)
+    /// Found once: the first of pwsh.exe and powershell.exe on PATH, else cmd.exe (%ComSpec%).
+    static let windowsShell: (path: String, name: String, isCmd: Bool) = {
+        let env = ProcessInfo.processInfo.environment
+        let dirs = (env["Path"] ?? env["PATH"] ?? "").split(separator: ";").map(String.init)
+        func find(_ exe: String) -> String? {
+            for d in dirs where !d.isEmpty {
+                let p = URL(fileURLWithPath: d).appendingPathComponent(exe).path
+                if FileManager.default.isExecutableFile(atPath: p) { return p }
+            }
+            return nil
+        }
+        if let p = find("pwsh.exe") { return (p, "PowerShell 7 (pwsh)", false) }
+        if let p = find("powershell.exe") { return (p, "Windows PowerShell", false) }
+        let cmd = env["ComSpec"] ?? env["COMSPEC"] ?? #"C:\Windows\System32\cmd.exe"#
+        return (cmd, "cmd", true)
+    }()
+#endif
+
     /// Runs a shell command in `cwd`, calling `onOutput` with chunks as they arrive. Stops (whole process tree) on timeout or task cancellation.
     static func shell(_ command: String, cwd: URL, timeout: Double, onOutput: (@Sendable (String) -> Void)? = nil) async -> ProcessOutput {
-        await stream(shellPath, ["-c", command], cwd: cwd, timeout: timeout, onOutput: onOutput)
+        let (path, args) = shellInvocation(command)
+        return await stream(path, args, cwd: cwd, timeout: timeout, onOutput: onOutput)
     }
 
     static func stream(_ executable: String, _ args: [String], stdin: String? = nil, cwd: URL? = nil, timeout: Double,
@@ -224,8 +269,9 @@ final class ProcessManager {
     func start(name: String, command: String, cwd: URL, owner: String? = nil) throws -> Entry {
         if let old = entry(name), old.running { throw NSError(domain: "Anvil", code: 1, userInfo: [NSLocalizedDescriptionKey: "a process named \(name) is already running; stop it first or pick another name"]) }
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: ProcessRunner.shellPath)
-        p.arguments = ["-c", command]
+        let (shell, shellArgs) = ProcessRunner.shellInvocation(command)
+        p.executableURL = URL(fileURLWithPath: shell)
+        p.arguments = shellArgs
         p.environment = ProcessRunner.environment()
         p.currentDirectoryURL = cwd
         p.standardInput = FileHandle.nullDevice

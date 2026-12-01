@@ -40,6 +40,10 @@ nonisolated enum Permissions {
     ///   - allowed: command keys the owner allowed for this session ("npm test", "make").
     static func decide(mode: PermissionMode, kind: ToolKind, command: String? = nil, paths: [URL] = [],
                        root: URL, allowed: Set<String> = []) -> PermissionDecision {
+        // Credential stores are off limits to the agent in every mode, Bypass included.
+        if kind == .read || kind == .edit || kind == .exec, let store = credentialReason(command: command, paths: paths) {
+            return .deny("touches credentials (\(store))")
+        }
         switch kind {
         case .read, .network, .meta:
             return .allow
@@ -69,6 +73,50 @@ nonisolated enum Permissions {
         }
     }
 
+    /// Credential stores and secret files. Matched on paths and command text, with `\` read as `/`, so the same rule covers
+    /// `~/.ssh`, `$HOME\.ssh`, `%USERPROFILE%\.ssh` and `C:\Users\me\.ssh`. Each rule needs a path boundary on both sides,
+    /// so `.sshd_config`, `.env.example` and `.env.sample` do not match.
+    private static let credentialRules: [(String, String)] = {
+        let before = #"(^|[\s"'/=,(])"#
+        let after = #"(?=[\s"'`;&|),/]|$)"#
+        return [
+            (before + #"\.ssh"# + after, "~/.ssh"),
+            (before + #"\.aws"# + after, "~/.aws"),
+            (before + #"\.gnupg"# + after, "~/.gnupg"),
+            (before + #"\.config/gh"# + after, "~/.config/gh"),
+            (before + #"(%appdata%|\$env:appdata|appdata/roaming)/gh"# + after, "%APPDATA%\\gh"),
+            (before + #"\.netrc"# + after, "~/.netrc"),
+            (before + #"\.docker/config\.json"# + after, "~/.docker/config.json"),
+            (before + #"\.kube/config"# + after, "~/.kube/config"),
+            (before + envFile, ".env"),
+        ]
+    }()
+
+    /// A `.env` or `.env.local`-style file, but not `.env.example`, `.env.sample` or `.env.template`.
+    private static let envFile = #"\.env(?!\.(example|sample|template)(?=[\s"'`;&|),/]|$))(\.[a-z0-9_.-]+)?(?=[\s"'`;&|),/]|$)"#
+
+    /// In a command, a `.env` file only counts when a command reads it (`cat .env`, `Get-Content .env`, `grep KEY .env`,
+    /// `source .env`, `curl -d @.env`). Naming it is fine: `cp .env.example .env`, `echo .env >> .gitignore`, `ls -a`.
+    private static let envRead = #"(^|[;&|(\s])(cat|less|more|head|tail|bat|nl|strings|xxd|od|hexdump|base64|source|\.|type|gc|get-content|grep|egrep|rg|ag|sed|awk|sort|uniq|cut|jq|python3?|node|perl|ruby|scp|rsync|nc|curl|wget)\s([^;&|]*\s)?(@|["'])?([^\s"';&|]+[/\\])?"# + envFile
+
+    /// The credential store a command or path touches, if any. Checked before the mode, so Bypass cannot skip it.
+    static func credentialReason(command: String?, paths: [URL] = []) -> String? {
+        func norm(_ text: String) -> String { " " + text.lowercased().replacingOccurrences(of: "\\", with: "/") + " " }
+        // A file a tool opens: every rule, .env included.
+        for path in paths {
+            let t = norm(path.standardizedFileURL.path)
+            for (pattern, label) in credentialRules where t.range(of: pattern, options: .regularExpression) != nil { return label }
+        }
+        // A shell command: the credential folders whenever named, .env only when something reads it.
+        if let command {
+            let t = norm(command)
+            for (pattern, label) in credentialRules where label != ".env" && t.range(of: pattern, options: .regularExpression) != nil { return label }
+            // Read on the original text (lowercased): turning `\` into `/` would make grep's `"\.env"` look like a path.
+            if (" " + command.lowercased() + " ").range(of: envRead, options: .regularExpression) != nil { return ".env" }
+        }
+        return nil
+    }
+
     /// Why a command is destructive or publishes something (asks in every mode except Bypass).
     static func dangerReason(_ command: String) -> String? {
         let c = " " + command.lowercased().replacingOccurrences(of: "\n", with: " ") + " "
@@ -91,7 +139,7 @@ nonisolated enum Permissions {
             (#":\(\)\s*\{"#, "fork bomb"),
             (#"(chmod|chown)\s+-r"#, "changes permissions recursively"),
             (#"(curl|wget)\s[^|]*\|\s*(sudo\s+)?(sh|bash|zsh|python3?)\b"#, "pipes a download into a shell"),
-            (#"(^|[;&|\s])(shutdown|reboot|halt)(\s|$)"#, "shuts down the Mac"),
+            (#"(^|[;&|\s])(shutdown|reboot|halt)(\s|$)"#, "shuts down the machine"),
             (#"(^|[;&|\s])(killall|pkill)\s"#, "kills processes by name"),
             (#"(^|\s)kill-foreign-process\s"#, "stops a process this session didn't start"),
             (#"launchctl\s+(unload|remove|bootout)"#, "changes system services"),
@@ -103,29 +151,68 @@ nonisolated enum Permissions {
             (#">\s*/dev/(disk|sd)"#, "writes to a raw device"),
             (#"(^|\s)find\s.*\s-delete"#, "deletes files with find"),
             (#"security\s+(delete|add|find)-"#, "touches the Keychain"),
+            // PowerShell and cmd (Windows). Aliases are listed; matching is case-insensitive.
+            (#"(^|[;&|\s("'{])remove-item\s(?:.*\s)?([a-z]:|~|\$home|\$env:userprofile|%userprofile%|\.)[\\/]?(?=\s|$)"#, "deletes broad paths"),
+            (#"(^|[;&|\s(])(ri|rm|del|erase|rd|rmdir)\s(?:.*\s)?([a-z]:|~|\$home|\$env:userprofile|%userprofile%|\.)[\\/]?(?=\s|$)"#, "deletes broad paths"),
+            (#"(^|[;&|\s("'{])remove-item\s(?:.*\s)?(-r[a-z]*|/s)(?=\s|$)"#, "deletes files recursively"),
+            (#"(^|[;&|\s(])(ri|rm|del|erase|rd|rmdir)\s(?:.*\s)?(-r[a-z]*|/s)(?=\s|$)"#, "deletes files recursively"),
+            (#"(^|[;&|\s("'{])remove-item\s.*\*"#, "deletes files by wildcard"),
+            (#"(^|[;&|\s(])(ri|rm|del|erase|rd|rmdir)\s.*\*"#, "deletes files by wildcard"),
+            (#"(^|[;&|\s("'{])format-volume(?=\s|$)"#, "formats a disk"),
+            (#"(^|[;&|\s("'{])format\s+[a-z]:"#, "formats a disk"),
+            (#"(^|[;&|\s("'{])(clear-disk|diskpart)(?=\s|$)"#, "changes disks"),
+            (#"(^|[;&|\s("'{])(stop-computer|restart-computer)(?=\s|$)"#, "shuts down or restarts the machine"),
+            (#"(^|[;&|\s("'{])set-executionpolicy(?=\s|$)"#, "changes the PowerShell execution policy"),
+            (#"(^|[;&|\s("'{])reg(\.exe)?\s+(add|delete)(?=\s|$)"#, "edits the registry"),
+            (#"(^|[;&|\s("'{])remove-item(property)?\s.*\bhk(lm|cu)"#, "edits the registry"),
+            (#"(^|[;&|\s(])(rp|ri|rm|del)\s.*\bhk(lm|cu)"#, "edits the registry"),
+            (#"(^|[;&|\s("'{])new-itemproperty\s.*\bhklm"#, "edits the registry"),
+            (#"(^|[;&|\s("'{])(iex|invoke-expression)(?=\s|$).*\b(irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|downloadfile|curl|wget)\b"#, "runs a downloaded script"),
+            (#"(^|[;&|\s("'{])(irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget)(?=\s).*\|\s*(iex|invoke-expression)(?=\s|$|\))"#, "runs a downloaded script"),
+            (#"\s-verb\s+runas(?=\s|$)"#, "runs as administrator"),
+            (#"(^|[;&|\s("'{])takeown(?=\s|$)"#, "takes ownership of files"),
+            (#"(^|[;&|\s("'{])icacls\s.*/grant.*everyone"#, "grants Everyone access"),
+            (#"(^|[;&|\s("'{])cipher(\.exe)?\s+/w"#, "wipes free disk space"),
+            (#"vssadmin(\.exe)?\s+delete\s+shadows"#, "deletes shadow copies"),
+            (#"(^|[;&|\s("'{])bcdedit(?=\s|$)"#, "changes boot settings"),
         ]
         for (pattern, reason) in rules where c.range(of: pattern, options: .regularExpression) != nil { return reason }
         return nil
     }
 
-    /// Commands that only read, safe to run in every mode.
+    /// Commands that only read, safe to run in every mode. Covers POSIX shells, PowerShell (cmdlets and aliases) and cmd.
     static func isReadOnly(_ command: String) -> Bool {
-        var cmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        var cmd = command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cmd.isEmpty else { return false }
-        // fd duplication (2>&1) and discarding output are harmless; any other redirection writes a file.
+        // fd duplication (2>&1) and discarding output (/dev/null, PowerShell $null, cmd NUL) are harmless; any other redirection writes a file.
         cmd = cmd.replacingOccurrences(of: #"[0-9]*>&[0-9]+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"[0-9]*>{1,2}\s*/dev/null"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"[0-9]*>{1,2}\s*(/dev/null|\$null|nul)(?![a-z0-9_.])"#, with: "", options: .regularExpression)
         if cmd.contains(">") { return false }
         if cmd.contains("$(") || cmd.contains("`") { return false }
-        let segments = cmd.components(separatedBy: CharacterSet(charactersIn: ";|&\n")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        // ${VAR} is an expansion, not a script block: blank it before splitting on braces.
+        cmd = cmd.replacingOccurrences(of: #"\$\{[^}]*\}"#, with: "var", options: .regularExpression)
+        // Quoted text is one argument ("func decide(", "a; b"), so it cannot start a new command. Unbalanced quotes stay and fail closed.
+        cmd = cmd.replacingOccurrences(of: #""[^"]*""#, with: " q ", options: .regularExpression)
+            .replacingOccurrences(of: #"'[^']*'"#, with: " q ", options: .regularExpression)
+        // Script blocks ({ ... }) and subexpressions ( ... ) are checked segment by segment, like commands joined by ; | &.
+        let segments = cmd.components(separatedBy: CharacterSet(charactersIn: ";|&{}()\n")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let simple: Set<String> = ["ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "rg", "which", "tree", "file", "stat", "du", "df",
                                    "whoami", "date", "uname", "printenv", "basename", "dirname", "realpath", "sort", "uniq", "cut", "diff", "less", "true",
-                                   "type", "command", "jq", "md5", "shasum", "nl", "column", "tr", "ag", "fd"]
+                                   "type", "command", "jq", "md5", "shasum", "nl", "column", "tr", "ag", "fd",
+                                   // cmd
+                                   "dir", "where", "findstr", "ver", "set", "fc", "more",
+                                   // PowerShell cmdlets and their common aliases
+                                   "get-childitem", "gci", "get-content", "gc", "get-location", "select-string", "sls",
+                                   "get-item", "get-itemproperty", "test-path", "resolve-path", "measure-object", "get-command", "gcm", "get-date",
+                                   "get-filehash", "get-process", "write-output", "sort-object", "select-object", "where-object",
+                                   "format-table", "ft", "format-list", "fl", "out-string", "out-null", "get-help"]
         for seg in segments {
-            let words = seg.split(separator: " ").map(String.init)
+            let words = seg.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
             guard var first = words.first else { continue }
             if first == "cd" { continue }
-            if first.hasPrefix("./") || first.contains("=") { return false }
+            if first.hasPrefix("./") || first.hasPrefix(".\\") || first.contains("=") { return false }
+            // cmd's `set` prints the environment; `set x=1` assigns, so only the bare form is read-only.
+            if first == "set" { if words.dropFirst().contains(where: { $0.contains("=") }) { return false }; continue }
             first = NSString(string: first).lastPathComponent
             if simple.contains(first) { continue }
             if first == "sed" { if words.contains(where: { $0.hasPrefix("-i") }) { return false }; continue }
