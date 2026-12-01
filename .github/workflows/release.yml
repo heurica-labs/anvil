@@ -101,14 +101,6 @@ jobs:
           swift-build: 6.2-RELEASE
       - name: Build
         run: swift build -c release --product anvil $env:STL_OK.Split(' '); exit $LASTEXITCODE
-      - name: Diagnose (temporary) - run the build in place, then a debug build under cdb
-        continue-on-error: true
-        run: |
-          .build\release\anvil.exe --version; "release exit: $LASTEXITCODE"
-          swift build --product anvil $env:STL_OK.Split(' ')
-          .build\debug\anvil.exe --version; "debug exit: $LASTEXITCODE"
-          $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object FullName -match 'x64' | Select-Object -First 1
-          if ($cdb) { & $cdb.FullName -g -G -lines -c ".lines -e; kn 60; q" .build\debug\anvil.exe --version } else { "cdb not found" }
       - name: Package anvil.exe with the Swift runtime DLLs
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null

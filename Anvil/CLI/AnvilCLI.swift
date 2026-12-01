@@ -5,7 +5,13 @@ import Foundation
 public enum AnvilCLI {
     public static func main(_ arguments: [String] = CommandLine.arguments) async -> Int32 {
         Platform.ignoreSIGPIPE()
+        #if os(Windows)
+        // The UCRT has no line buffering (_IOLBF means full buffering and needs a size >= 2; size 0 aborts the
+        // process with STATUS_STACK_BUFFER_OVERRUN). Unbuffered gives the same "print it now" behaviour.
+        setvbuf(stdout, nil, _IONBF, 0)
+        #else
         setvbuf(stdout, nil, _IOLBF, 0)
+        #endif
         return await CLIRouter.run(Array(arguments.dropFirst()))
     }
 }
