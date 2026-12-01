@@ -67,9 +67,10 @@ jobs:
         run: Select-String -Path build.log -Pattern "error:" | Select-Object -First 60 | ForEach-Object { $_.Line }
       - name: Test (informational for now)
         continue-on-error: true
+        timeout-minutes: 20
         shell: pwsh
         run: |
-          swift test --no-parallel $env:STL_OK.Split(' ') *> wtest.log
+          swift test --no-parallel $env:STL_OK.Split(' ') 2>&1 | Tee-Object wtest.log | Select-String -Pattern "Test Case .* (started|passed|failed)|error:" | ForEach-Object { $_.Line }
           $code = $LASTEXITCODE
           Get-Content wtest.log | Select-String -Pattern "error:" | Select-Object -First 40 | ForEach-Object { $_.Line }
           "--- last 60 lines"
