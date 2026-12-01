@@ -53,7 +53,7 @@ jobs:
   linux:
     needs: version
     runs-on: ubuntu-latest
-    container: swift:6.2
+    container: swift:6.2.4   # must match the static SDK below
     timeout-minutes: 60
     strategy:
       matrix:
@@ -61,20 +61,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the static Linux SDK (musl)
+        # Pinned with its checksum from swift.org/api/v1/install/releases.json; `swift sdk install` downloads it itself.
         run: |
-          apt-get update -qq && apt-get install -y -qq curl file >/dev/null
-          full=$(swift --version 2>&1 | sed -n 's/.*Swift version \([0-9.]*\).*/\1/p')
-          echo "toolchain $full"
-          url="https://download.swift.org/swift-${full}-release/static-sdk/swift-${full}-RELEASE/swift-${full}-RELEASE_static-linux-0.0.1.artifactbundle.tar.gz"
-          curl -fsSL -o /tmp/static-sdk.tar.gz "$url"
-          swift sdk install /tmp/static-sdk.tar.gz
+          swift --version
+          swift sdk install https://download.swift.org/swift-6.2.4-release/static-sdk/swift-6.2.4-RELEASE/swift-6.2.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz \
+            --checksum 24bdf84495dd31a6de2eb679647c1982b747bfbfe1a2060c779d84dcecd902a4
           swift sdk list
       - name: Build a fully static binary
         run: swift build -c release --product anvil --swift-sdk ${{ matrix.arch }}-swift-linux-musl
       - name: Check and package
         run: |
           bin=$(swift build -c release --product anvil --swift-sdk ${{ matrix.arch }}-swift-linux-musl --show-bin-path)/anvil
-          file "$bin" 2>/dev/null || true
           if [ "${{ matrix.arch }}" = "x86_64" ]; then
             "$bin" --version | grep -q "anvil ${{ needs.version.outputs.version }}"
             ! ldd "$bin" 2>/dev/null | grep -q "=>"   # no shared libraries
@@ -104,6 +101,14 @@ jobs:
           swift-build: 6.2-RELEASE
       - name: Build
         run: swift build -c release --product anvil $env:STL_OK.Split(' '); exit $LASTEXITCODE
+      - name: Diagnose (temporary) - run the build in place, then a debug build under cdb
+        continue-on-error: true
+        run: |
+          .build\release\anvil.exe --version; "release exit: $LASTEXITCODE"
+          swift build --product anvil $env:STL_OK.Split(' ')
+          .build\debug\anvil.exe --version; "debug exit: $LASTEXITCODE"
+          $cdb = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Debuggers" -Recurse -Filter cdb.exe -ErrorAction SilentlyContinue | Where-Object FullName -match 'x64' | Select-Object -First 1
+          if ($cdb) { & $cdb.FullName -g -G -lines -c ".lines -e; kn 60; q" .build\debug\anvil.exe --version } else { "cdb not found" }
       - name: Package anvil.exe with the Swift runtime DLLs
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
