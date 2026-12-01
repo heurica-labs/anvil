@@ -1,0 +1,157 @@
+name: Release
+
+# Builds the `anvil` CLI for macOS, Linux and Windows.
+# - Push a tag like v0.2.0: builds everything and publishes a GitHub release with the archives and SHA256SUMS.
+# - Run it by hand (workflow_dispatch): builds and uploads the archives as workflow artifacts only.
+# The archive names carry no version, so https://github.com/heurica-labs/anvil/releases/latest/download/<name>
+# always points at the newest release (scripts/install.sh and scripts/install.ps1 rely on that).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Read the CLI version (and check the tag matches it)
+        run: |
+          v=$(sed -n 's/.*static let version = "\(.*\)".*/\1/p' Anvil/CLI/CLIRouter.swift)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$v" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match CLIRouter.version $v"; exit 1
+          fi
+
+  macos:
+    needs: version
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (universal arm64 + x86_64)
+        run: swift build -c release --product anvil --arch arm64 --arch x86_64
+      - name: Check and package
+        run: |
+          bin=.build/apple/Products/Release/anvil
+          lipo -info "$bin"
+          "$bin" --version | grep -q "anvil ${{ needs.version.outputs.version }}"
+          mkdir -p dist && cp "$bin" dist/anvil && cp LICENSE dist/
+          tar -C dist -czf anvil-macos-universal.tar.gz anvil LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-macos-universal
+          path: anvil-macos-universal.tar.gz
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the static Linux SDK (musl)
+        run: |
+          full=$(swift --version 2>&1 | sed -n 's/.*Swift version \([0-9.]*\).*/\1/p')
+          echo "toolchain $full"
+          url="https://download.swift.org/swift-${full}-release/static-sdk/swift-${full}-RELEASE/swift-${full}-RELEASE_static-linux-0.0.1.artifactbundle.tar.gz"
+          curl -fsSL -o /tmp/static-sdk.tar.gz "$url"
+          swift sdk install /tmp/static-sdk.tar.gz
+          swift sdk list
+      - name: Build a fully static binary
+        run: swift build -c release --product anvil --swift-sdk ${{ matrix.arch }}-swift-linux-musl
+      - name: Check and package
+        run: |
+          bin=$(swift build -c release --product anvil --swift-sdk ${{ matrix.arch }}-swift-linux-musl --show-bin-path)/anvil
+          file "$bin" 2>/dev/null || true
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            "$bin" --version | grep -q "anvil ${{ needs.version.outputs.version }}"
+            ! ldd "$bin" 2>/dev/null | grep -q "=>"   # no shared libraries
+          fi
+          mkdir -p dist && cp "$bin" dist/anvil && cp LICENSE dist/
+          tar -C dist -czf anvil-linux-${{ matrix.arch }}.tar.gz anvil LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-linux-${{ matrix.arch }}
+          path: anvil-linux-${{ matrix.arch }}.tar.gz
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # swift-crypto compiles C++ with Swift 6.2's clang, which the runner's newer MSVC STL rejects (STL1000).
+      STL_OK: -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.2-release
+          swift-build: 6.2-RELEASE
+      - name: Build
+        run: swift build -c release --product anvil $env:STL_OK.Split(' '); exit $LASTEXITCODE
+      - name: Package anvil.exe with the Swift runtime DLLs
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item .build\release\anvil.exe dist\
+          Copy-Item LICENSE dist\LICENSE.txt
+          $roots = @("$env:LOCALAPPDATA\Programs\Swift\Runtimes", "C:\Program Files\Swift\runtime-development\usr\bin", "C:\Program Files\Swift\Runtimes")
+          $core = Get-ChildItem -Path $roots -Recurse -Filter swiftCore.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $core) { throw "swiftCore.dll not found under the Swift runtime roots" }
+          Write-Output "Runtime DLLs from $($core.DirectoryName)"
+          Get-ChildItem -Path $core.DirectoryName -Filter *.dll | Copy-Item -Destination dist\
+          Get-ChildItem .build\release -Filter *.dll -ErrorAction SilentlyContinue | Copy-Item -Destination dist\
+          Get-ChildItem dist | Format-Table Name, Length
+      - name: Run it with a clean PATH (no Swift installed)
+        run: |
+          $exe = Join-Path $PWD 'dist\anvil.exe'
+          $psi = [System.Diagnostics.ProcessStartInfo]::new($exe, '--version')
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.EnvironmentVariables.Clear()
+          $psi.EnvironmentVariables['PATH'] = 'C:\Windows\System32;C:\Windows'
+          $psi.EnvironmentVariables['SystemRoot'] = 'C:\Windows'
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+          Write-Output "exit $($p.ExitCode): $out"
+          if ($p.ExitCode -ne 0 -or $out -notmatch "anvil ${{ needs.version.outputs.version }}") { throw "packaged anvil.exe did not run" }
+      - name: Zip
+        run: Compress-Archive -Path dist\* -DestinationPath anvil-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anvil-windows-x86_64
+          path: anvil-windows-x86_64.zip
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [version, macos, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum anvil-* > SHA256SUMS && cat SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* scripts/install.sh scripts/install.ps1 \
+            --title "anvil ${{ needs.version.outputs.version }}" --generate-notes

@@ -4,6 +4,8 @@ import Foundation
 import WinSDK
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(Musl)
+import Musl
 #elseif canImport(Darwin)
 import Darwin
 #endif
@@ -324,8 +326,10 @@ nonisolated fileprivate func writeFD(_ fd: Int32, _ s: String) {
             let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
             #elseif os(Windows)
             let n = Int(_write(fd, raw.baseAddress! + offset, UInt32(raw.count - offset)))
-            #else
+            #elseif canImport(Glibc)
             let n = Glibc.write(fd, raw.baseAddress! + offset, raw.count - offset)
+            #else
+            let n = Musl.write(fd, raw.baseAddress! + offset, raw.count - offset)
             #endif
             if n < 0 {
                 if errno == EINTR { continue }
