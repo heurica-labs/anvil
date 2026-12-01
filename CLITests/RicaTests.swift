@@ -494,10 +494,21 @@ final class RicaTests: XCTestCase {
     }
 
     func testBaseURLHonoursTheEnvironment() {
-        unsetenv("ANVIL_RICA_URL")
+        let previous = ProcessInfo.processInfo.environment["ANVIL_RICA_URL"]
+        defer { Self.setEnv("ANVIL_RICA_URL", previous) }
+        Self.setEnv("ANVIL_RICA_URL", nil)
         XCTAssertEqual(RicaConfig.baseURL, "https://chat.heurica.dev")
-        setenv("ANVIL_RICA_URL", "http://localhost:3000/", 1)
+        Self.setEnv("ANVIL_RICA_URL", "http://localhost:3000/")
         XCTAssertEqual(RicaConfig.baseURL, "http://localhost:3000")
         XCTAssertEqual(RicaConfig.apiURL.absoluteString, "http://localhost:3000/api/anvil")
+    }
+
+    /// setenv/unsetenv, which Windows spells _putenv_s (an empty value removes the variable there).
+    private static func setEnv(_ name: String, _ value: String?) {
+        #if os(Windows)
+        _ = _putenv_s(name, value ?? "")
+        #else
+        if let value { setenv(name, value, 1) } else { unsetenv(name) }
+        #endif
     }
 }
