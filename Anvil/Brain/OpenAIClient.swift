@@ -23,7 +23,19 @@ nonisolated final class OpenAIClient: Sendable {
         var streamUsage = true
         /// Extra body fields (from a provider plugin's spec).
         var extraBody: [String: JSON] = [:]
+        /// The server sends errors flat: `{ "error": code, "message": text }` with any retry time beside them (Rica).
+        var flatErrors = false
+        /// Signs each request after it is built (Rica's device-key signature). Applied last, so it sees the body.
+        var sign: (@Sendable (inout URLRequest) -> Void)?
         static let standard = Endpoint()
+
+        /// Closures can't be compared: two endpoints are equal when everything else is, and both sign or neither does.
+        static func == (a: Endpoint, b: Endpoint) -> Bool {
+            a.chatPath == b.chatPath && a.authHeader == b.authHeader && a.authPrefix == b.authPrefix && a.headers == b.headers
+                && a.maxTokensField == b.maxTokensField && a.sendsStop == b.sendsStop && a.sendsEffort == b.sendsEffort
+                && a.streamUsage == b.streamUsage && a.extraBody == b.extraBody && a.flatErrors == b.flatErrors
+                && (a.sign == nil) == (b.sign == nil)
+        }
     }
 
     init(baseURL: URL, apiKey: String, endpoint: Endpoint = .standard) {
@@ -69,7 +81,27 @@ nonisolated final class OpenAIClient: Sendable {
         if let maxTokens { body[endpoint.maxTokensField] = maxTokens }
         for (k, v) in endpoint.extraBody where !["model", "messages", "stream"].contains(k) { body[k] = v.anyValue }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        endpoint.sign?(&req)
         return req
+    }
+
+    /// The error for a failed reply from a flat-error server (see Endpoint.flatErrors). The code is the server's own,
+    /// so Brain can tell a daily limit from a rate limit.
+    static func flatError(status: Int, data: Data, http: HTTPURLResponse?) -> BrainError {
+        let j = JSON.parse(String(decoding: data, as: UTF8.self))
+        let fallback = status == 429 ? "server_busy" : status == 401 || status == 403 ? "unauthorized" : status < 300 ? "bad_response" : "upstream_error"
+        let code = j?["error"]?.string ?? fallback
+        let message = j?["message"]?.string ?? String(decoding: data.prefix(300), as: UTF8.self)
+        // The reset time the server gives in the body is the most exact; a header or a retryAfter count is the fallback.
+        var retry = j?["resetsAt"]?.date.map { $0.timeIntervalSinceNow }
+        if retry == nil { retry = http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) }
+        if retry == nil { retry = j?["retryAfter"]?.double }
+        return BrainError(status: status, code: code, message: message, retryAfter: retry)
+    }
+
+    /// Flat-error codes worth another try in the same call. Everything else (a daily limit, a revoked sign-in) fails now.
+    static func flatRetryable(_ code: String) -> Bool {
+        ["rate_limited", "too_many_streams"].contains(code)
     }
 
     func chat(_ messages: [ChatMessage], model: String, sendImages: Bool = false, effort: String? = nil,
@@ -92,11 +124,17 @@ nonisolated final class OpenAIClient: Sendable {
                     usage?.finishReason = j?["choices"]?.array?.first?["finish_reason"]?.string
                     return (text, usage)
                 }
-                let msg = j?["error"]?["message"]?.string ?? String(decoding: data.prefix(300), as: UTF8.self)
-                let code = status == 429 ? "server_busy" : status == 401 || status == 403 ? "unauthorized" : (200..<300).contains(status) ? "bad_response" : "upstream_error"
-                last = BrainError(status: status, code: code, message: msg,
-                                  retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
-                if code == "unauthorized" || (400..<500).contains(status) && status != 429 && status != 408 { throw last! }
+                if endpoint.flatErrors {
+                    let e = Self.flatError(status: status, data: data, http: http)
+                    guard Self.flatRetryable(e.code) else { throw e }
+                    last = e
+                } else {
+                    let msg = j?["error"]?["message"]?.string ?? String(decoding: data.prefix(300), as: UTF8.self)
+                    let code = status == 429 ? "server_busy" : status == 401 || status == 403 ? "unauthorized" : (200..<300).contains(status) ? "bad_response" : "upstream_error"
+                    last = BrainError(status: status, code: code, message: msg,
+                                      retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
+                    if code == "unauthorized" || (400..<500).contains(status) && status != 429 && status != 408 { throw last! }
+                }
             } catch let e as BrainError {
                 throw e
             } catch is CancellationError {
@@ -115,19 +153,19 @@ nonisolated final class OpenAIClient: Sendable {
     func chatStream(_ messages: [ChatMessage], model: String, sendImages: Bool = false, effort: String? = nil, stop: [String]? = nil,
                     maxTokens: Int? = nil, onText: @escaping (String) -> Void, shouldStop: @escaping (String) -> Bool) async throws -> (text: String, usage: ChatUsage?, cut: Bool) {
         let req = try request(messages, model: model, sendImages: sendImages, effort: effort, stop: stop, maxTokens: maxTokens, stream: true)
-        return try await Self.consumeSSE(session: session, request: req, onText: onText, shouldStop: shouldStop)
+        return try await Self.consumeSSE(session: session, request: req, onText: onText, shouldStop: shouldStop, flatErrors: endpoint.flatErrors)
     }
 
     /// Reads an OpenAI-style SSE stream. Shared with the Gemini proxy client.
     static func consumeSSE(session: URLSession, request: URLRequest, onText: @escaping (String) -> Void,
                            shouldStop: @escaping (String) -> Bool, stallSeconds: Double = 120,
-                           maxThinkSeconds: Double = 120) async throws -> (text: String, usage: ChatUsage?, cut: Bool) {
+                           maxThinkSeconds: Double = 120, flatErrors: Bool = false) async throws -> (text: String, usage: ChatUsage?, cut: Bool) {
         // Watchdog: URLSession only times out an idle connection, so a request the server holds open without ever
         // sending a data line (a queued or wedged upstream) hung the agent for the whole task. No data line for
         // `stallSeconds` abandons the attempt with a retryable error.
         let clock = ProgressClock()
         return try await withThrowingTaskGroup(of: (text: String, usage: ChatUsage?, cut: Bool)?.self) { group in
-            group.addTask { try await consumeSSEStream(session: session, request: request, onText: onText, shouldStop: shouldStop, clock: clock) }
+            group.addTask { try await consumeSSEStream(session: session, request: request, onText: onText, shouldStop: shouldStop, clock: clock, flatErrors: flatErrors) }
             group.addTask {
                 while !Task.isCancelled {
                     try await Task.sleep(for: .seconds(2))
@@ -149,7 +187,7 @@ nonisolated final class OpenAIClient: Sendable {
     }
 
     private static func consumeSSEStream(session: URLSession, request: URLRequest, onText: @escaping (String) -> Void,
-                                         shouldStop: @escaping (String) -> Bool, clock: ProgressClock) async throws -> (text: String, usage: ChatUsage?, cut: Bool) {
+                                         shouldStop: @escaping (String) -> Bool, clock: ProgressClock, flatErrors: Bool) async throws -> (text: String, usage: ChatUsage?, cut: Bool) {
         let bytes: URLSession.AsyncBytes, resp: URLResponse
         do { (bytes, resp) = try await session.bytes(for: request) } catch {
             if (error as? URLError)?.code == .cancelled { throw CancellationError() }
@@ -166,6 +204,7 @@ nonisolated final class OpenAIClient: Sendable {
         guard (200..<300).contains(status) else {
             var data = Data()
             for try await b in bytes { data.append(b); if data.count > 8000 { break } }
+            if flatErrors { throw flatError(status: status, data: data, http: http) }
             let msg = JSON.parse(String(decoding: data, as: UTF8.self))?["error"]?["message"]?.string ?? String(decoding: data.prefix(300), as: UTF8.self)
             let code = status == 429 || status == 503 ? "server_busy" : status == 401 || status == 403 ? "unauthorized" : "upstream_error"
             throw BrainError(status: status, code: code, message: msg, retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
@@ -183,6 +222,9 @@ nonisolated final class OpenAIClient: Sendable {
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             if payload == "[DONE]" { finished = true; break }
             guard let j = JSON.parse(payload) else { continue }
+            if flatErrors, let code = j["error"]?.string {
+                throw BrainError(status: 200, code: code, message: j["message"]?.string ?? "stream error")
+            }
             if let e = j["error"] { throw BrainError(status: 200, code: e["code"]?.string ?? "stream_error", message: e["message"]?.string ?? "stream error") }
             if let u = j["usage"], u != .null {
                 usage = ChatUsage(prompt: u["prompt_tokens"]?.int ?? 0, completion: u["completion_tokens"]?.int ?? 0,

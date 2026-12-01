@@ -3,11 +3,11 @@ import Foundation
 /// Parses the top-level command line and dispatches it.
 ///   anvil                     the interactive session (in a terminal)
 ///   anvil -p "PROMPT"         one request, headless (also: echo PROMPT | anvil)
-///   anvil config|providers|models|sessions ...
+///   anvil config|providers|models|sessions|auth ...
 ///   anvil --version, --help
 enum CLIRouter {
     static let version = "0.1.0"
-    static let commands = ["config", "providers", "models", "sessions", "version", "help", "tui-demo"]
+    static let commands = ["config", "providers", "models", "sessions", "auth", "version", "help", "tui-demo"]
 
     static func run(_ args: [String]) async -> Int32 {
         let opts: CLIOptions
@@ -50,6 +50,8 @@ enum CLIRouter {
             return ProvidersCommand.models()
         case "sessions":
             return SessionsCommand.run(opts)
+        case "auth":
+            return await AuthCommand.run(rest, output: opts.output, openBrowser: !opts.noBrowser)
         case "tui-demo":
             return await TUIDemo.run()
         case "help":

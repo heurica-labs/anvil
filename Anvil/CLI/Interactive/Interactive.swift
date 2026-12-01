@@ -32,12 +32,15 @@ enum Interactive {
         }
         if let m = options.model { session.model = m }
 
-        // No provider: the same hint as headless, before the terminal changes.
+        // No provider: the same hint as headless, before the terminal changes. Rica is the exception: the session opens
+        // with one line saying how to sign in, and the first request reports the same thing if it is still missing.
         do {
             _ = try Brain.fromSettings(model: session.model)
         } catch let e as BrainError where e.code == "no_key" {
             ConfigCommand.err(HeadlessRun.noProviderHint(e.message))
             return ExitCode.usage
+        } catch let e as BrainError where e.code == "signed_out" {
+            ConfigCommand.err(e.message)
         } catch {
             ConfigCommand.err((error as? LocalizedError)?.errorDescription ?? "\(error)")
             return ExitCode.usage

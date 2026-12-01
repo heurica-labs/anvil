@@ -77,7 +77,10 @@ final class ModelCatalog {
         }
     }
 
-    func info(_ id: String) -> ModelInfo? { models.first { $0.id == id } }
+    /// Rica's model, described here because Experiential's list (refreshed from its server) doesn't carry it.
+    static let ricaInfo = ModelInfo(id: "rica", contextTokens: 200_000, vision: true)
+
+    func info(_ id: String) -> ModelInfo? { id == "rica" ? Self.ricaInfo : models.first { $0.id == id } }
 
     /// Everything the picker shows, grouped by provider in a fixed order.
     var choices: [ModelChoice] {
@@ -96,7 +99,10 @@ final class ModelCatalog {
                             plugin: p.id)
             }
         }
-        return exp + luna + gem + cg + plugins
+        let rica = Providers.ricaModels.map { id in
+            ModelChoice(id: id, provider: .rica, detail: Rica.isSignedIn ? "your Rica account · 200k ctx" : "sign in: anvil auth rica")
+        }
+        return rica + exp + luna + gem + cg + plugins
     }
 
     /// Kept for older call sites: the offered Experiential models.

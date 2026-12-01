@@ -116,7 +116,8 @@ final class AppSettings {
     @ObservationIgnored private var inMemoryGemini = false
 
     static let defaultBaseURL = "https://api.experientiallabs.ai"
-    static let defaultModel = "glm-5.3-flash-uncensored"
+    /// New installs start on Rica (signed in with `anvil auth rica`). Only applies when nothing is stored yet.
+    static let defaultModel = "rica"
     static let defaultVisionModel = "glm-5.3-flash"
     static let efforts = ["low", "medium", "high", "max"]
 
@@ -191,6 +192,7 @@ final class AppSettings {
     func escalation(for model: String) -> String {
         if escalationModel.isEmpty { return "" }
         if escalationModel != "auto" { return ready(model: escalationModel) && escalationModel != model ? escalationModel : "" }
+        if Providers.provider(for: model) == .rica { return "" }   // automatic escalation would move a Rica turn to a paid model
         guard ready(.experiential) else { return "" }
         return model.hasPrefix("deepseek") ? "glm-5.3-flash-uncensored" : "deepseek-v4.1-flash-uncensored"
     }
@@ -208,6 +210,7 @@ final class AppSettings {
         case .luna: return URL(string: lunaURL) != nil
         case .gemini: return WebAccounts.shared.hasAny(.gemini) || (!geminiKey.isEmpty && URL(string: geminiURL) != nil)
         case .chatgpt: return WebAccounts.shared.hasAny(.chatgpt) || chatgptProxyConfigured
+        case .rica: return Rica.isSignedIn
         }
     }
 

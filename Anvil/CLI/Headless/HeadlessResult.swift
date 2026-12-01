@@ -22,6 +22,8 @@ enum HeadlessExit {
         "The model went silent", "The model was still thinking", "Provider error ", "The model sent an empty reply",
         "The model sent nothing", "The reply stream", "The reply ended", "ChatGPT's web app rejects", "Gemini's web app",
         "The model went quiet",
+        "You've reached today's Rica limit", "Your Rica account is suspended", "Rica is unavailable",
+        "This conversation is over Rica's size limit", "Rica didn't accept", "This computer's clock",
     ]
 
     /// The failure kind of an error message, or nil when it is not a provider or setup failure.

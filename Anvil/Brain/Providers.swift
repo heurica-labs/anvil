@@ -4,9 +4,9 @@ import FoundationNetworking
 #endif
 import Observation
 
-/// Where a model runs. Anvil offers exactly these three.
+/// Where a model runs. Anvil offers exactly these.
 nonisolated enum Provider: String, Codable, CaseIterable, Identifiable, Sendable {
-    case experiential, luna, gemini, chatgpt
+    case experiential, luna, gemini, chatgpt, rica
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -14,10 +14,17 @@ nonisolated enum Provider: String, Codable, CaseIterable, Identifiable, Sendable
         case .luna: return "Luna API"
         case .gemini: return "Gemini (web)"
         case .chatgpt: return "ChatGPT (web)"
+        case .rica: return "Rica"
         }
     }
     var symbol: String {
-        switch self { case .experiential: return "bolt"; case .luna: return "moon"; case .gemini: return "sparkle"; case .chatgpt: return "bubble.left.and.text.bubble.right" }
+        switch self {
+        case .experiential: return "bolt"
+        case .luna: return "moon"
+        case .gemini: return "sparkle"
+        case .chatgpt: return "bubble.left.and.text.bubble.right"
+        case .rica: return "flame"
+        }
     }
 }
 
@@ -42,9 +49,12 @@ nonisolated enum Providers {
                                        "chatgpt/gpt-5-mini", "chatgpt/o4-mini", "chatgpt/o3", "chatgpt/gpt-4.1", "chatgpt/gpt-4o"]
     static let defaultLunaModels = ["gpt-6-luna"]
     static let defaultGeminiModels = ["gemini-auto", "gemini-pro", "gemini-flash", "gemini-flash-lite"]
+    /// Heurica's Rica model. Needs a Rica sign-in (`anvil auth rica`), and is the default model.
+    static let ricaModels = ["rica"]
 
     static func provider(for model: String) -> Provider {
         if experientialModels.contains(model) { return .experiential }
+        if ricaModels.contains(model) { return .rica }
         if model.hasPrefix("chatgpt/") { return .chatgpt }
         if model.hasPrefix("gemini") { return .gemini }
         return .luna
@@ -60,7 +70,7 @@ nonisolated enum Providers {
 
     /// Models that read images themselves; others hand image turns to the vision model.
     static func seesImages(_ model: String) -> Bool {
-        provider(for: model) == .gemini || model == "glm-5.3-flash"
+        provider(for: model) == .gemini || provider(for: model) == .rica || model == "glm-5.3-flash"
     }
 }
 

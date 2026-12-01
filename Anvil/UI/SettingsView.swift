@@ -1,11 +1,15 @@
 import SwiftUI
 
 struct SettingsView: View {
+    /// The open tab. Kept in defaults so a "Sign in to Rica…" button elsewhere can open Settings on Provider.
+    @AppStorage(SettingsView.tabKey) private var tab = "provider"
+    static let tabKey = "settingsTab"
+
     var body: some View {
-        TabView {
-            ProviderSettings().tabItem { Label("Provider", systemImage: "cpu") }
-            AgentSettings().tabItem { Label("Agent", systemImage: "gearshape.2") }
-            ToolsSettings().tabItem { Label("Tools", systemImage: "puzzlepiece.extension") }
+        TabView(selection: $tab) {
+            ProviderSettings().tabItem { Label("Provider", systemImage: "cpu") }.tag("provider")
+            AgentSettings().tabItem { Label("Agent", systemImage: "gearshape.2") }.tag("agent")
+            ToolsSettings().tabItem { Label("Tools", systemImage: "puzzlepiece.extension") }.tag("tools")
         }
         .frame(width: 680, height: 620)
     }
@@ -20,9 +24,11 @@ struct ProviderSettings: View {
         @Bindable var s = AppSettings.shared
         let catalog = ModelCatalog.shared
         Form {
+            RicaSection()
+
             Section {
                 Picker("Model", selection: $s.model) {
-                    ForEach(Provider.allCases) { p in
+                    ForEach(Provider.menuOrder) { p in
                         Section(p.label) {
                             ForEach(catalog.choices.filter { $0.provider == p }) { c in Text(c.id).tag(c.id) }
                         }
@@ -224,14 +230,18 @@ struct ModelPickerSheet: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    ForEach(Provider.allCases) { p in
+                    ForEach(Provider.menuOrder) { p in
                         let list = catalog.choices.filter { $0.provider == p }
-                        let ready = AppSettings.shared.ready(p)
+                        let ready = p == .rica ? RicaAuth.shared.signedIn : AppSettings.shared.ready(p)
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Image(systemName: p.symbol)
                                 Text(p.label.uppercased())
-                                if !ready { Text("· not set up").foregroundStyle(Theme.amber) }
+                                if !ready { Text(p == .rica ? "· sign in needed" : "· not set up").foregroundStyle(Theme.amber) }
+                                if p == .rica && !ready {
+                                    Spacer()
+                                    RicaSignInButton()
+                                }
                             }
                             .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Theme.text3).padding(.leading, 10)
                             ForEach(list) { c in
@@ -245,7 +255,8 @@ struct ModelPickerSheet: View {
                                                 .foregroundStyle(c.id == controller.model ? Theme.accent : Theme.text3)
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(c.id).font(.system(size: 13, weight: .medium)).foregroundStyle(ready ? Theme.text : Theme.text3)
-                                                if !c.detail.isEmpty { Text(c.detail).font(.system(size: 11)).foregroundStyle(Theme.text3) }
+                                                let detail = c.provider == .rica ? (ready ? "Your Rica account · 200k context" : "Sign in to Rica in Settings") : c.detail
+                                                if !detail.isEmpty { Text(detail).font(.system(size: 11)).foregroundStyle(Theme.text3) }
                                             }
                                             Spacer()
                                         }

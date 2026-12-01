@@ -830,6 +830,11 @@ final class SessionController: AgentHost {
             endGoal(.done, note: "The goal is complete: the checks pass and the judge found nothing open.", missing: [])
             return false
         }
+        // Rica's sign-in and daily limit don't clear by waiting a few seconds: stop and leave the message showing.
+        if !outcome.ok && (outcome.text.hasPrefix("Sign in to Rica first") || outcome.text.hasPrefix("You've reached today's Rica limit")) {
+            endGoal(.stopped, note: outcome.text, missing: missing, notify: false)
+            return false
+        }
         // Anything else that didn't finish: a failed provider waits and retries, a stalled round carries on.
         let providerDown = !outcome.ok && !["step limit", "cost limit", "usable reply"].contains { outcome.text.contains($0) }
         let signature = "\(goal.criteria.filter { $0.met == true }.count)|\(outcome.changedFiles.count)|\(missing.joined(separator: ";"))"

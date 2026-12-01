@@ -27,6 +27,7 @@ enum Help {
       anvil -p "continue the migration" --continue
       anvil config set api-key            (the key is read hidden; it is never printed)
       anvil providers add openrouter
+      anvil auth rica                     (sign in to Rica, the default model)
 
     Request options (with -p):
       -p, --print [PROMPT]    the request; "-" or no value reads stdin
@@ -51,7 +52,7 @@ enum Help {
       -h, --help              this help (or `anvil <command> --help`)
       --version               print the version
 
-    Commands: config, providers, models, sessions. Run `anvil help <command>`.
+    Commands: config, providers, models, sessions, auth. Run `anvil help <command>`.
 
     \(exitCodes)
     """
@@ -98,6 +99,29 @@ enum Help {
     Exit codes: 0 done, 2 unknown preset or provider, or the plugin folder can't be written.
     """
 
+    static let auth = """
+    anvil auth: sign in to Rica (Heurica's model) and check or end the sign-in.
+    Rica requests count against the account's daily limit. Anvil never stores your password.
+
+    Usage:
+      anvil auth rica                 sign in: prints a link and a code, opens the browser
+      anvil auth login                same as auth rica
+      anvil auth rica --no-browser    print the link and code only
+      anvil auth status               signed in or not, the account, and today's usage
+      anvil auth status --output json the same as JSON
+      anvil auth logout               forget this computer's sign-in (and revoke it at Rica)
+
+    Examples:
+      anvil auth rica
+      anvil auth status
+      anvil -p "explain this error" --model rica
+
+    Ctrl-C stops a sign-in that is waiting for approval (exit 130).
+
+    Exit codes: 0 done, 1 the sign-in was denied or its code expired, 2 not signed in
+    or the sign-in can't be saved, 3 Rica couldn't be reached or refused the request.
+    """
+
     static let models = """
     anvil models: the models you can pick right now, with the default marked "*".
 
@@ -130,6 +154,7 @@ enum Help {
         case "providers", "provider": return providers
         case "models": return models
         case "sessions": return sessions
+        case "auth": return auth
         default: return nil
         }
     }

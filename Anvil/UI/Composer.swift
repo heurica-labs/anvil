@@ -34,6 +34,7 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if Providers.provider(for: controller.model) == .rica && !RicaAuth.shared.signedIn { RicaSignInNotice() }
             if !suggestions.isEmpty { suggestionList }
             if suggestions.isEmpty && !mentions.isEmpty { mentionList }
             VStack(alignment: .leading, spacing: 10) {
@@ -331,12 +332,14 @@ struct ModePill: View {
 }
 
 struct ModelPill: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.openSettings) private var openSettings
     let controller: SessionController
     @Bindable private var settings = AppSettings.shared
 
     /// Every provider section in menu order: built-in providers, then installed plugins.
     private var modelSections: [(id: String, title: String)] {
-        Provider.allCases.map { (id: $0.rawValue, title: $0.label) } + ProviderPlugins.shared.installed.map { (id: $0.id, title: $0.spec.name) }
+        Provider.menuOrder.map { (id: $0.rawValue, title: $0.label) } + ProviderPlugins.shared.installed.map { (id: $0.id, title: $0.spec.name) }
     }
 
     /// The section holding the current model (never hidden).
@@ -380,12 +383,20 @@ struct ModelPill: View {
                     }
                 }
             }
-            ForEach(Provider.allCases) { p in
-                let ready = AppSettings.shared.ready(p)
+            ForEach(Provider.menuOrder) { p in
+                let ready = p == .rica ? RicaAuth.shared.signedIn : AppSettings.shared.ready(p)
                 let web = p == .chatgpt || p == .gemini
                 if !isHidden(p.rawValue) {
-                    sectionView(p.rawValue, p.label + (ready || web ? "" : " (not set up)")) {
-                        if !ready, web {
+                    sectionView(p.rawValue, p.label + (ready || web || p == .rica ? "" : " (not set up)")) {
+                        if !ready, p == .rica {
+                            // Pick Rica anyway so the composer shows its sign-in notice.
+                            Button("Sign in to Rica…") {
+                                controller.model = Rica.model
+                                RicaAuth.openSettingsOnProvider(openSettings)
+                                let auth = RicaAuth.shared
+                                if !auth.busy { auth.signIn { app.resetAgents() } }
+                            }
+                        } else if !ready, web {
                             Button("Sign in to \(p == .chatgpt ? "ChatGPT" : "Gemini")…") {
                                 WebLoginWindow.shared.present(provider: p) { _ in
                                     if let first = catalog.choices.first(where: { $0.provider == p && $0.plugin == nil }) { controller.model = first.id }

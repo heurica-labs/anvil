@@ -84,7 +84,11 @@ struct SidebarView: View {
                         Image(systemName: "gearshape").foregroundStyle(Theme.text2)
                         Text("Settings").font(.system(size: 13)).foregroundStyle(Theme.text2)
                         Spacer()
-                        if !AppSettings.shared.ready(model: app.current?.model ?? AppSettings.shared.model) { Circle().fill(Theme.amber).frame(width: 7, height: 7).help("No API key yet") }
+                        let model = app.current?.model ?? AppSettings.shared.model
+                        let isRica = Providers.provider(for: model) == .rica
+                        if isRica ? !RicaAuth.shared.signedIn : !AppSettings.shared.ready(model: model) {
+                            Circle().fill(Theme.amber).frame(width: 7, height: 7).help(isRica ? "Not signed in to Rica" : "No API key yet")
+                        }
                     }
                 }
             }

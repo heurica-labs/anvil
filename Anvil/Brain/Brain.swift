@@ -13,6 +13,8 @@ final class Brain {
     let luna: OpenAIClient?
     let geminiProxy: GeminiProxyClient?
     let chatgptProxy: OpenAIClient?
+    /// Rica (Heurica), signed requests. nil when nobody is signed in to Rica.
+    let rica: OpenAIClient?
     /// Called after every call with the usage and the cost (provider figure, else catalog estimate; free providers cost 0).
     var onUsage: ((ChatUsage, String, Double?) -> Void)?
     /// Test hook: replaces the network call.
@@ -32,7 +34,8 @@ final class Brain {
     private var geminiSession: (id: String, seen: Int)?
 
     init(model: String, visionModel: String, effort: String, visionEffort: String,
-         experiential: OpenAIClient? = nil, luna: OpenAIClient? = nil, gemini: GeminiProxyClient? = nil, chatgpt: OpenAIClient? = nil) {
+         experiential: OpenAIClient? = nil, luna: OpenAIClient? = nil, gemini: GeminiProxyClient? = nil, chatgpt: OpenAIClient? = nil,
+         rica: OpenAIClient? = nil) {
         self.model = model
         self.visionModel = visionModel
         self.effort = effort
@@ -41,6 +44,7 @@ final class Brain {
         self.luna = luna
         self.geminiProxy = gemini
         self.chatgptProxy = chatgpt
+        self.rica = rica
     }
 
     /// Test convenience (keeps the old shape).
@@ -55,6 +59,7 @@ final class Brain {
             throw BrainError(status: 0, code: "no_key", message: "Set up \(plugin.spec.name) first: Settings → Provider → \(plugin.spec.auth.type == .web ? "Sign in" : "API key").")
         }
         let p = Providers.provider(for: m)
+        if p == .rica && !Rica.isSignedIn { throw Rica.signedOutError }
         guard ProviderPlugins.shared.route(m) != nil || s.ready(p) else {
             throw BrainError(status: 0, code: "no_key", message: p == .gemini ? "Sign in to Gemini first: pick a Gemini model from the model menu, or open Settings → Provider." : p == .chatgpt ? "Sign in to ChatGPT first: pick a ChatGPT model from the model menu, or open Settings → Provider." : "")
         }
@@ -64,7 +69,8 @@ final class Brain {
         let cg = s.chatgptProxyConfigured ? URL(string: s.chatgptURL).map { OpenAIClient(baseURL: $0, apiKey: "") } : nil
         // A vision model is only usable when its provider is set up.
         let vision = s.ready(model: s.visionModel) ? s.visionModel : ""
-        return Brain(model: m, visionModel: vision, effort: s.effort, visionEffort: s.visionEffort, experiential: exp, luna: luna, gemini: gem, chatgpt: cg)
+        let rica = Rica.isSignedIn ? OpenAIClient(baseURL: RicaConfig.apiURL, apiKey: "", endpoint: Rica.endpoint) : nil
+        return Brain(model: m, visionModel: vision, effort: s.effort, visionEffort: s.visionEffort, experiential: exp, luna: luna, gemini: gem, chatgpt: cg, rica: rica)
     }
 
     /// Which model a history goes to, and whether to send its images.
@@ -88,14 +94,16 @@ final class Brain {
     }
 
     nonisolated static func retryable(_ e: BrainError) -> Bool {
-        ["network", "upstream_error", "server_busy", "upstream_timeout", "bad_response", "not_ready", "upstream_blocked", "empty_reply"].contains(e.code)
+        // Answers that another try cannot change: a daily limit, a revoked sign-in, a message too long to send.
+        if ["daily_limit", "signed_out", "too_long", "suspended", "unavailable", "signature", "clock"].contains(e.code) { return false }
+        return ["network", "upstream_error", "server_busy", "upstream_timeout", "bad_response", "not_ready", "upstream_blocked", "empty_reply"].contains(e.code)
             || e.status == 503 || e.status == 429 || e.message.lowercased().contains("retry")
     }
 
     /// A Brain for a helper agent: same providers and usage accounting, its own Gemini session.
     func fork(model m: String? = nil) -> Brain {
         let b = Brain(model: m ?? model, visionModel: visionModel, effort: effort, visionEffort: visionEffort,
-                      experiential: experiential, luna: luna, gemini: geminiProxy, chatgpt: chatgptProxy)
+                      experiential: experiential, luna: luna, gemini: geminiProxy, chatgpt: chatgptProxy, rica: rica)
         b.onUsage = onUsage
         b.override = override
         b.effort = "low"   // helpers only read and search
@@ -277,6 +285,24 @@ final class Brain {
             }
             if agent { lastFinishReason = usage?.finishReason }
             record(usage, model: m, history: history, reply: text, free: false)
+            return text
+        case .rica:
+            guard Rica.isSignedIn, let rica else { throw Rica.signedOutError }
+            let text: String, usage: ChatUsage?
+            do {
+                if let stream {
+                    // Rica honours the stop sequences, which end the stream; it runs to the end so the usage arrives.
+                    (text, usage, _) = try await rica.chatStream(history, model: m, sendImages: images, effort: nil, stop: stop,
+                                                                 maxTokens: maxTokens, onText: stream, shouldStop: { _ in false })
+                } else {
+                    (text, usage) = try await rica.chat(history, model: m, sendImages: images, effort: nil, stop: stop, maxTokens: maxTokens)
+                }
+            } catch let e as BrainError {
+                throw Rica.brainError(e)
+            }
+            if agent { lastFinishReason = usage?.finishReason }
+            // Rica is free per token; the daily limit is shown separately (see `anvil auth status`).
+            record(usage, model: m, history: history, reply: text, free: true)
             return text
         case .luna:
             guard let luna else { throw BrainError(status: 0, code: "network", message: "Set the Luna API URL in Settings.") }

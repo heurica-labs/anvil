@@ -406,6 +406,7 @@ final class Agent {
         func switchAfterRepeatedClaims(sinceAction: Int) {
             guard sinceAction >= 2, autoFallback, fallbackSwitches < 2, !isSubagent else { return }
             let current = forcedModel ?? brain.model
+            guard Providers.provider(for: current) != .rica else { return }   // a Rica turn never moves to a paid model by itself
             guard let next = Self.fallbackModel(after: current, error: nil, favorites: AppSettings.shared.favoriteModels,
                                                 available: ModelCatalog.shared.choices.map(\.id),
                                                 sameProvider: { Providers.label(for: $0) == Providers.label(for: $1) },
@@ -479,7 +480,8 @@ final class Agent {
                 let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 // The model failed for good: retry this same turn on another ready model (two switches at most).
                 let failed = turnModel ?? brain.model
-                if autoFallback && fallbackSwitches < 2,
+                // Rica turns never move to another model by themselves: a daily limit or a sign-in problem would bill the user.
+                if autoFallback && fallbackSwitches < 2, Providers.provider(for: failed) != .rica,
                    let next = Self.fallbackModel(after: failed, error: error as? BrainError, favorites: AppSettings.shared.favoriteModels,
                                                  available: ModelCatalog.shared.choices.map(\.id),
                                                  sameProvider: { Providers.label(for: $0) == Providers.label(for: $1) },

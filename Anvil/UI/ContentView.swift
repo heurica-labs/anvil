@@ -205,7 +205,14 @@ struct WelcomeView: View {
                 .frame(maxWidth: 420)
                 .padding(.top, 10)
             }
-            if !AppSettings.shared.ready(model: AppSettings.shared.model) {
+            if Providers.provider(for: AppSettings.shared.model) == .rica {
+                if !RicaAuth.shared.signedIn {
+                    HStack(spacing: 10) {
+                        Text("Sign in to Rica to start.").font(.callout).foregroundStyle(Theme.amber)
+                        RicaSignInButton()
+                    }
+                }
+            } else if !AppSettings.shared.ready(model: AppSettings.shared.model) {
                 Text("The selected model's provider isn't set up yet. Open Settings (⌘,).").font(.callout).foregroundStyle(Theme.amber)
             }
             Spacer()

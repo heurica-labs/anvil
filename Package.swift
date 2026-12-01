@@ -28,6 +28,9 @@ let appFlags: [SwiftSetting] = [
 /// so on Linux the default makes every XCTestCase override fail to compile. The Xcode test target keeps the default.
 let testFlags: [SwiftSetting] = [.defaultIsolation(MainActor.self, .when(platforms: [.macOS]))] + Array(appFlags.dropFirst())
 
+/// swift-crypto, only where CryptoKit is missing (Linux, Windows). Apple platforms import CryptoKit instead.
+let cryptoOffApple: Target.Dependency = .product(name: "Crypto", package: "swift-crypto", condition: .when(platforms: [.linux, .windows]))
+
 let coreSources = [
     // Every non-UI file except the app shell (windows, app state, SwiftTerm, notifications, the AppKit headless runner).
     "CLI",   // the anvil command-line tool (excluded from the Mac app in project.yml)
@@ -41,7 +44,7 @@ let coreSources = [
     "Core/FileWatcher.swift", "Core/Git.swift", "Core/GoalState.swift", "Core/HTTPLines.swift", "Core/KeepAwake.swift", "Core/Keychain.swift",
     "Core/LSP.swift", "Core/Mentions.swift", "Core/NotebookLM.swift", "Core/NotebookMemory.swift",
     "Core/OutputCheck.swift", "Core/PipeReader.swift", "Core/Permissions.swift", "Core/Platform.swift", "Core/ProjectContext.swift", "Core/ProjectMemory.swift",
-    "Core/Redactor.swift", "Core/SHA3.swift", "Core/SafariCookies.swift", "Core/Session.swift",
+    "Core/Redactor.swift", "Core/Rica.swift", "Core/SHA3.swift", "Core/SafariCookies.swift", "Core/Session.swift",
     "Core/SessionMeta.swift", "Core/SessionTree.swift", "Core/Settings.swift", "Core/SkillLibrary.swift",
     "Core/SlashCommands.swift", "Core/Speed.swift", "Core/TokenMeter.swift", "Core/WebAccounts.swift",
     "Providers/PresetData.swift", "Providers/ProviderClient.swift", "Providers/ProviderPlugins.swift", "Providers/ProviderServers.swift",
@@ -80,10 +83,14 @@ let package = Package(
         .library(name: "AnvilCore", targets: ["AnvilCore"]),
         .executable(name: "anvil", targets: ["anvil"]),
     ],
+    // swift-crypto supplies the P-256 and SHA-256 that Apple platforms get from CryptoKit (Rica's device key signing).
+    dependencies: [
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
+    ],
     targets: [
-        .testTarget(name: "CLITests", dependencies: ["AnvilCore"], path: "CLITests", swiftSettings: testFlags),
+        .testTarget(name: "CLITests", dependencies: ["AnvilCore", cryptoOffApple], path: "CLITests", swiftSettings: testFlags),
         .executableTarget(name: "anvil", dependencies: ["AnvilCore"], path: "CLIMain", swiftSettings: appFlags),
-        .target(name: "AnvilCore", path: "Anvil", exclude: excludes, sources: coreSources, swiftSettings: appFlags),
+        .target(name: "AnvilCore", dependencies: [cryptoOffApple], path: "Anvil", exclude: excludes, sources: coreSources, swiftSettings: appFlags),
         .testTarget(
             name: "AnvilCoreTests",
             dependencies: ["AnvilCore"],

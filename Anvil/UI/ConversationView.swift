@@ -186,7 +186,13 @@ struct ItemView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.amber)
                 Text(item.text).font(.system(size: 13)).textSelection(.enabled)
+                // Rica's sign-in message names the CLI; in the app the sign-in is one click away.
+                if item.text == Rica.signInMessage && !RicaAuth.shared.signedIn {
+                    Spacer(minLength: 8)
+                    RicaSignInButton()
+                }
             }
+            .onAppear { if item.text == Rica.signInMessage { RicaAuth.shared.refresh() } }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .card(12, fill: Theme.amber.opacity(0.08), stroke: Theme.amber.opacity(0.25))
         case .thought, .tool:

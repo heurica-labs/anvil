@@ -27,6 +27,8 @@ nonisolated struct CLIOptions: Sendable {
     var output: OutputFormat = .text
     var quiet = false
     var all = false
+    /// `anvil auth rica`: print the sign-in link and code without opening a browser.
+    var noBrowser = false
     var help = false
     var version = false
     /// Words that are not options, in order (the command and its arguments, or a stray prompt).
@@ -75,6 +77,7 @@ nonisolated enum OptionParser {
         Spec(long: "output", short: nil, kind: .value),
         Spec(long: "quiet", short: "q", kind: .flag),
         Spec(long: "all", short: nil, kind: .flag),
+        Spec(long: "no-browser", short: nil, kind: .flag),
         Spec(long: "help", short: "h", kind: .flag),
         Spec(long: "version", short: nil, kind: .flag),
     ]
@@ -175,6 +178,7 @@ nonisolated enum OptionParser {
             o.output = f
         case "quiet": o.quiet = true
         case "all": o.all = true
+        case "no-browser": o.noBrowser = true
         case "help": o.help = true
         case "version": o.version = true
         default: break

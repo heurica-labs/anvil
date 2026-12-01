@@ -21,6 +21,7 @@ enum ProvidersCommand {
     static func list() -> Int32 {
         print("Built in:")
         let builtIn: [(Provider, String)] = [
+            (.rica, Rica.isSignedIn ? "ready" : "not set up: anvil auth rica"),
             (.experiential, AppSettings.shared.hasKey ? "ready" : "not set up: anvil config set api-key"),
             (.luna, AppSettings.shared.ready(.luna) ? "ready" : "not set up: set luna-url in Settings"),
             (.gemini, AppSettings.shared.ready(.gemini) ? "ready" : "not set up: sign in from the Mac app"),

@@ -14,7 +14,7 @@ nonisolated struct ProviderSpec: Codable, Equatable, Sendable {
     static let fileName = "anvil-provider.json"
     static let version = 1
     /// Built-in provider names a plugin can't take.
-    static let reserved: Set<String> = ["anvil", "experiential", "luna", "gemini", "chatgpt", "builtin", "local"]
+    static let reserved: Set<String> = ["anvil", "experiential", "luna", "gemini", "chatgpt", "rica", "heurica", "builtin", "local"]
 
     enum Kind: String, Codable, Sendable { case openai, process }
 
