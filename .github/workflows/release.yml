@@ -62,6 +62,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install the static Linux SDK (musl)
         run: |
+          apt-get update -qq && apt-get install -y -qq curl file >/dev/null
           full=$(swift --version 2>&1 | sed -n 's/.*Swift version \([0-9.]*\).*/\1/p')
           echo "toolchain $full"
           url="https://download.swift.org/swift-${full}-release/static-sdk/swift-${full}-RELEASE/swift-${full}-RELEASE_static-linux-0.0.1.artifactbundle.tar.gz"
@@ -118,15 +119,17 @@ jobs:
       - name: Run it with a clean PATH (no Swift installed)
         run: |
           $exe = Join-Path $PWD 'dist\anvil.exe'
+          # The user's normal environment, but a PATH with no Swift on it: the DLLs next to anvil.exe must be enough.
           $psi = [System.Diagnostics.ProcessStartInfo]::new($exe, '--version')
           $psi.UseShellExecute = $false
           $psi.RedirectStandardOutput = $true
-          $psi.EnvironmentVariables.Clear()
-          $psi.EnvironmentVariables['PATH'] = 'C:\Windows\System32;C:\Windows'
-          $psi.EnvironmentVariables['SystemRoot'] = 'C:\Windows'
+          $psi.RedirectStandardError = $true
+          $psi.EnvironmentVariables.Remove('Path')
+          $psi.EnvironmentVariables['PATH'] = 'C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0'
           $p = [System.Diagnostics.Process]::Start($psi)
-          $out = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+          $out = $p.StandardOutput.ReadToEnd(); $err = $p.StandardError.ReadToEnd(); $p.WaitForExit()
           Write-Output "exit $($p.ExitCode): $out"
+          if ($err) { Write-Output "stderr: $err" }
           if ($p.ExitCode -ne 0 -or $out -notmatch "anvil ${{ needs.version.outputs.version }}") { throw "packaged anvil.exe did not run" }
       - name: Zip
         run: Compress-Archive -Path dist\* -DestinationPath anvil-windows-x86_64.zip

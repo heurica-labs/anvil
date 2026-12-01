@@ -11,8 +11,9 @@ enum InteractiveEvent {
 }
 
 /// A continuation the agent waits on, resolved at most once (by a key, Esc, or a stop).
-@MainActor
-final class Pending<T> {
+/// Only used from the main actor, but not marked @MainActor: Xcode 26.6's optimizer crashes on the deinit of a
+/// generic @MainActor class in release builds (EarlyPerfInliner, `PendingCfD`).
+nonisolated final class Pending<T> {
     private var continuation: CheckedContinuation<T, Never>?
     init(_ continuation: CheckedContinuation<T, Never>) { self.continuation = continuation }
     func resolve(_ value: T) {
