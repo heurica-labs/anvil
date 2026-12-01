@@ -154,7 +154,21 @@ Optional extras:
 
 ### The `anvil` CLI (macOS, Linux, Windows)
 
-The same agent also runs in a terminal. It needs [Swift 6.2](https://www.swift.org/install/) or later and builds with SwiftPM:
+The same agent also runs in a terminal. Install the latest release:
+
+```bash
+curl -fsSL https://github.com/heurica-labs/anvil/releases/latest/download/install.sh | sh
+```
+
+On Windows (PowerShell):
+
+```powershell
+irm https://github.com/heurica-labs/anvil/releases/latest/download/install.ps1 | iex
+```
+
+The scripts check the download against the release's `SHA256SUMS` and put `anvil` in `/usr/local/bin` or `~/.local/bin` (on Windows, `%LOCALAPPDATA%\Programs\anvil`, added to your `PATH`). Builds: macOS universal, Linux x86_64 and arm64 (fully static, any distribution), Windows x86_64. The archives are also on the [releases page](https://github.com/heurica-labs/anvil/releases).
+
+To build it yourself instead, you need [Swift 6.2](https://www.swift.org/install/) or later:
 
 ```bash
 git clone https://github.com/heurica-labs/anvil.git
