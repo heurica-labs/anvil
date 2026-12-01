@@ -22,7 +22,7 @@ final class RicaTests: XCTestCase {
     override func tearDown() {
         for s in servers where s.isRunning { s.terminate() }
         servers = []
-        unsetenv("ANVIL_RICA_URL")
+        Self.setEnv("ANVIL_RICA_URL", nil)
         Rica.clearLocal()
         try? FileManager.default.removeItem(at: tmp)
         super.tearDown()
@@ -93,7 +93,7 @@ final class RicaTests: XCTestCase {
         servers.append(p)
 
         let base = "http://127.0.0.1:\(port)"
-        setenv("ANVIL_RICA_URL", base, 1)
+        Self.setEnv("ANVIL_RICA_URL", base)
         // Wait until the server answers (any answer will do).
         for _ in 0..<100 {
             if (try? await URLSession.shared.data(from: URL(string: base + "/ping")!)) != nil { break }
@@ -356,7 +356,7 @@ final class RicaTests: XCTestCase {
 
     func testSignOutForgetsEvenWhenTheNetworkFails() async {
         _ = signInLocally()
-        setenv("ANVIL_RICA_URL", "http://127.0.0.1:1", 1)   // nothing listens here: connection refused
+        Self.setEnv("ANVIL_RICA_URL", "http://127.0.0.1:1")   // nothing listens here: connection refused
         await Rica.signOut()
         XCTAssertFalse(Rica.isSignedIn)
         XCTAssertNil(Keychain.get("ricaDeviceKey"))
@@ -474,7 +474,7 @@ final class RicaTests: XCTestCase {
         XCTAssertEqual(denied, ExitCode.notDone)
         XCTAssertFalse(Rica.isSignedIn)
 
-        setenv("ANVIL_RICA_URL", "http://127.0.0.1:1", 1)
+        Self.setEnv("ANVIL_RICA_URL", "http://127.0.0.1:1")
         let unreachable = await CLIRouter.run(["auth", "rica", "--no-browser"])
         XCTAssertEqual(unreachable, ExitCode.provider)
     }
@@ -504,7 +504,7 @@ final class RicaTests: XCTestCase {
     }
 
     /// setenv/unsetenv, which Windows spells _putenv_s (an empty value removes the variable there).
-    private static func setEnv(_ name: String, _ value: String?) {
+    static func setEnv(_ name: String, _ value: String?) {
         #if os(Windows)
         _ = _putenv_s(name, value ?? "")
         #else
